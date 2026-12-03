@@ -9,15 +9,17 @@ Salute every open-source researcher and developer!
 """
 
 
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import mne
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch import Tensor
 from einops import rearrange
 from einops.layers.torch import Rearrange, Reduce
-import matplotlib.pyplot as plt
-import mne
+from torch import Tensor
 
 from utils import GradCAM
 
@@ -59,19 +61,19 @@ class MultiHeadAttention(nn.Module):
         self.att_drop = nn.Dropout(dropout)
         self.projection = nn.Linear(emb_size, emb_size)
 
-    def forward(self, x: Tensor, mask: Tensor = None) -> Tensor:
+    def forward(self, x: Tensor, mask: Tensor | None = None) -> Tensor:
         queries = rearrange(self.queries(x), "b n (h d) -> b h n d", h=self.num_heads)
         keys = rearrange(self.keys(x), "b n (h d) -> b h n d", h=self.num_heads)
         values = rearrange(self.values(x), "b n (h d) -> b h n d", h=self.num_heads)
         energy = torch.einsum('bhqd, bhkd -> bhqk', queries, keys)
         if mask is not None:
             fill_value = torch.finfo(torch.float32).min
-            energy.mask_fill(~mask, fill_value)
+            energy = energy.masked_fill(~mask, fill_value)
 
         scaling = self.emb_size ** (1 / 2)
         att = F.softmax(energy / scaling, dim=-1)
         att = self.att_drop(att)
-        out = torch.einsum('bhal, bhlv -> bhav ', att, values)
+        out = torch.einsum('bhal, bhlv -> bhav', att, values)
         out = rearrange(out, "b h n d -> b n (h d)")
         out = self.projection(out)
         return out
@@ -85,7 +87,7 @@ class ResidualAdd(nn.Module):
     def forward(self, x, **kwargs):
         res = x
         x = self.fn(x, **kwargs)
-        x += res
+        x = x + res
         return x
 
 
@@ -147,7 +149,7 @@ class ClassificationHead(nn.Sequential):
         )
 
     def forward(self, x):
-        x = x.contiguous().view(x.size(0), -1)
+        x = torch.flatten(x, 1)
         out = self.fc(x)
         return x, out
 
@@ -161,8 +163,8 @@ class Conformer(nn.Sequential):
         )
 
 
-data = np.load('./grad_cam/train_data.npy')  
-print(np.shape(data))
+data = np.load('./grad_cam/train_data.npy')
+print(data.shape)
 
 
 nSub = 1
@@ -175,9 +177,9 @@ def reshape_transform(tensor):
 
 
 device = torch.device("cpu")
-model = Conformer()
+model = Conformer().to(device)
 
-model.load_state_dict(torch.load('./model/sub%d.pth'%nSub, map_location=device))
+model.load_state_dict(torch.load(f'./model/sub{nSub}.pth', map_location=device, weights_only=True))
 target_layers = [model[1]]  # set the target layer 
 cam = GradCAM(model=model, target_layers=target_layers, use_cuda=False, reshape_transform=reshape_transform)
 
@@ -186,16 +188,19 @@ cam = GradCAM(model=model, target_layers=target_layers, use_cuda=False, reshape_
 # TODO: Class Activation Topography (proposed in the paper)
 biosemi_montage = mne.channels.make_standard_montage('biosemi64')
 index = [37, 9, 10, 46, 45, 44, 13, 12, 11, 47, 48, 49, 50, 17, 18, 31, 55, 54, 19, 30, 56, 29]  # for bci competition iv 2a
-biosemi_montage.ch_names = [biosemi_montage.ch_names[i] for i in index]
-biosemi_montage.dig = [biosemi_montage.dig[i+3] for i in index]
-info = mne.create_info(ch_names=biosemi_montage.ch_names, sfreq=250., ch_types='eeg')
+
+# 先建全通道 info 并挂上标准电极位置，再按 index 抽出 22 个通道；
+# pick_info 会按名字匹配并复制对应电极坐标，不需要手动改 montage.ch_names / dig
+info_full = mne.create_info(ch_names=biosemi_montage.ch_names, sfreq=250., ch_types='eeg')
+info_full.set_montage(biosemi_montage)
+info = mne.pick_info(info_full, sel=index)
 
 
 all_cam = []
-# this loop is used to obtain the cam of each trial/sample
+
 for i in range(288):
-    test = torch.as_tensor(data[i:i+1, :, :, :], dtype=torch.float32)
-    test = torch.autograd.Variable(test, requires_grad=True)
+    # data的形状是(288, 1, 22, 1000) = (trials, channels, electrodes, samples)
+    test = torch.as_tensor(data[i:i+1], dtype=torch.float32).requires_grad_(True)
 
     grayscale_cam = cam(input_tensor=test)
     grayscale_cam = grayscale_cam[0, :]
@@ -213,10 +218,12 @@ test_all_cam = np.mean(all_cam, axis=0)
 hyb_all = test_all_data * test_all_cam
 mean_hyb_all = np.mean(hyb_all, axis=1)
 
-evoked = mne.EvokedArray(test_all_data, info)
-evoked.set_montage(biosemi_montage)
+fig, (ax1, ax2) = plt.subplots(nrows=2)
 
-_, (ax1, ax2) = plt.subplots(nrows=2)
+mne.viz.plot_topomap(mean_all_test, info, show=False, axes=ax1, res=1200)
+mne.viz.plot_topomap(mean_hyb_all, info, show=False, axes=ax2, res=1200)
 
-mne.viz.plot_topomap(mean_all_test, evoked.info, show=False, axes=ax1, res=1200)
-mne.viz.plot_topomap(mean_hyb_all, evoked.info, show=False, axes=ax2, res=1200)
+out = Path('figures')
+out.mkdir(exist_ok=True)
+fig.savefig(out / 'cat_topomap.png', dpi=200, bbox_inches='tight')
+plt.show()
