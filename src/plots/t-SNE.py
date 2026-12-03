@@ -66,6 +66,7 @@ plt.title('t-SNE 四分类可视化', fontsize=14)
 plt.xlabel('t-SNE 维度 1')
 plt.ylabel('t-SNE 维度 2')
 plt.legend(title='类别', loc='best', framealpha=0.9)
-plt.grid(alpha=0.25)
+plt.xticks([])  # 去掉 x 轴刻度
+plt.yticks([])  # 去掉 y 轴刻度
 plt.tight_layout()
 plt.show()
