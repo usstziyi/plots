@@ -204,18 +204,27 @@ for i in range(288):
 
     grayscale_cam = cam(input_tensor=test)
     grayscale_cam = grayscale_cam[0, :]
-    all_cam.append(grayscale_cam)
+    all_cam.append(grayscale_cam) # 288个(22,1000)
 
 
 # the mean of all data
+# data:(288, 1, 22, 1000)
+# test_all_data:(22,1000)
+# mean_all_test:(22,)
 test_all_data = np.squeeze(np.mean(data, axis=0))
 mean_all_test = np.mean(test_all_data, axis=1)
 
 # the mean of all cam
-test_all_cam = np.mean(all_cam, axis=0)
+test_all_cam = np.mean(all_cam, axis=0) # (22,1000)
 
 # apply cam on the input data
+# test_all_data:(22,1000)
+# test_all_cam:(22,1000)
+# hyb_all:(22,1000)
+
+# hyb_all[ch, t] = 信号[ch, t] × CAM权重[ch, t]
 hyb_all = test_all_data * test_all_cam
+# mean_hyb_all:(22,)
 mean_hyb_all = np.mean(hyb_all, axis=1)
 
 fig, (ax1, ax2) = plt.subplots(nrows=2)
