@@ -11,8 +11,8 @@ class ActivationsAndGradients:
 
     def __init__(self, model, target_layers, reshape_transform):
         self.model = model
-        self.gradients = []
-        self.activations = []
+        self.gradients = []      # 每个 target layer 一项，CPU tensor (b, C, h, w)；本例 (1, 40, 1, 61)
+        self.activations = []    # 与 gradients 同序、同形状
         self.reshape_transform = reshape_transform
         self.handles = []
         for target_layer in target_layers:
@@ -30,22 +30,27 @@ class ActivationsAndGradients:
                         self.save_gradient))
 
     def save_activation(self, module, input, output):
+        # output: 该层前向输出，本例 TransformerEncoder 为 (b, 61, 40) 即 (b, h*w, e)
         activation = output
         if self.reshape_transform is not None:
+            # rearrange 后 -> (b, 40, 1, 61) 即 (b, C, h, w)
             activation = self.reshape_transform(activation)
-        self.activations.append(activation.cpu().detach())
+        self.activations.append(activation.cpu().detach())  # 逐层 append，保持前向顺序
 
     def save_gradient(self, module, grad_input, grad_output):
         # Gradients are computed in reverse order
+        # grad_output[0]: 与 forward output 同形状，本例 (b, 61, 40)
         grad = grad_output[0]
         if self.reshape_transform is not None:
-            grad = self.reshape_transform(grad)
+            grad = self.reshape_transform(grad)     # -> (b, 40, 1, 61)
+        # 前插：反向先算后层，前插后顺序与 activations 对齐
         self.gradients = [grad.cpu().detach()] + self.gradients
 
     def __call__(self, x):
+        # x: 模型输入，本例 (1, 1, 22, 1000)
         self.gradients = []
         self.activations = []
-        return self.model(x)
+        return self.model(x)    # 本例 Conformer 返回 (x, out) 元组，而非单个 tensor
 
     def release(self):
         for handle in self.handles:
@@ -64,8 +69,7 @@ class GradCAM:
         self.cuda = use_cuda
         if self.cuda:
             self.model = model.cuda()
-        self.activations_and_grads = ActivationsAndGradients(
-            self.model, target_layers, reshape_transform)
+        self.activations_and_grads = ActivationsAndGradients(self.model, target_layers, reshape_transform)
 
     """ Get a vector of weights for every channel in the target layer.
         Methods that return weights channels,
@@ -159,7 +163,7 @@ class GradCAM:
             target_category = [target_category] * input_tensor.size(0)
 
         if target_category is None:
-            # ! 这里进行了修改 output[0]是输入的尺寸，output[1]是输出的尺寸?
+            # ! 这里进行了修改 output[0]是输入的尺寸，output[1]是输出的尺寸
             output=output[1]
             target_category = np.argmax(output.cpu().data.numpy(), axis=-1)
             print(f"category id: {target_category}")
