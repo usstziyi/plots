@@ -73,6 +73,12 @@ class GradCAM:
 
     @staticmethod
     def get_cam_weights(grads):
+        """
+        这个权重是由梯度平均出来的，所以参数自然是`grads`
+        # grads (b, 40, 1, 61)
+        # return (b, 40, 1, 1)
+        # 本例 b=1，40=emb_size，61=时间维切出的 patch 数
+        """
         return np.mean(grads, axis=(2, 3), keepdims=True)
 
     @staticmethod
@@ -83,9 +89,9 @@ class GradCAM:
         return loss
 
     def get_cam_image(self, activations, grads):
-        weights = self.get_cam_weights(grads)
-        weighted_activations = weights * activations
-        cam = weighted_activations.sum(axis=1)
+        weights = self.get_cam_weights(grads)          # (b,40,1,1)   每通道一个权重
+        weighted_activations = weights * activations   # (b,40,1,61)  按通道加权
+        cam = weighted_activations.sum(axis=1)         # (b,1,61)     把 40 个通道加起来
 
         return cam
 
@@ -95,10 +101,20 @@ class GradCAM:
         return width, height
 
     def compute_cam_per_layer(self, input_tensor):
-        activations_list = [a.cpu().data.numpy()
-                            for a in self.activations_and_grads.activations]
-        grads_list = [g.cpu().data.numpy()
-                      for g in self.activations_and_grads.gradients]
+        """
+            这个函数负责把 每个 target layer 上已经捕获的激活值和梯度 ，
+            转换成一张 与原图同分辨率的、非负的、归一到 [0,1] 的热力图 ，
+            并按层打包成一个列表返回。
+
+            本例（cat.py，b=1, 22 电极, 1000 采样点）的形状链：
+                input_tensor (1, 1, 22, 1000)
+                activations / grads (1, 40, 1, 61)
+                -> cam (1, 1, 61)
+                -> scaled (1, 22, 1000)
+                -> append 后 [(1, 1, 22, 1000)]
+        """
+        activations_list = [a.cpu().data.numpy() for a in self.activations_and_grads.activations]
+        grads_list = [g.cpu().data.numpy() for g in self.activations_and_grads.gradients]
         target_size = self.get_target_width_height(input_tensor)
 
         cam_per_target_layer = []
@@ -107,15 +123,16 @@ class GradCAM:
         for layer_activations, layer_grads in zip(activations_list, grads_list):
             cam = self.get_cam_image(layer_activations, layer_grads)
             cam[cam < 0] = 0  # works like mute the min-max scale in the function of scale_cam_image
-            scaled = self.scale_cam_image(cam, target_size)
-            cam_per_target_layer.append(scaled[:, None, :])
+            scaled = self.scale_cam_image(cam, target_size)  # (b, H, W)，已 resize 回输入分辨率；本例 (1, 22, 1000)
+            cam_per_target_layer.append(scaled[:, None, :])  # list of (b, 1, H, W)；本例 [(1, 1, 22, 1000)]
 
         return cam_per_target_layer
 
     def aggregate_multi_layers(self, cam_per_target_layer):
+        # list of (b, 1, H, W) -> (b, L, H, W)，L 为 target layer 数量；本例 L=1，即 [(1,1,22,1000)] -> (1,1,22,1000)
         cam_per_target_layer = np.concatenate(cam_per_target_layer, axis=1)
         cam_per_target_layer = np.maximum(cam_per_target_layer, 0)
-        result = np.mean(cam_per_target_layer, axis=1)
+        result = np.mean(cam_per_target_layer, axis=1)  # (b, H, W)；本例 (1, 22, 1000)
         return self.scale_cam_image(result)
 
     @staticmethod
