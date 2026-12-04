@@ -21,7 +21,7 @@ from einops import rearrange
 from einops.layers.torch import Rearrange, Reduce
 from torch import Tensor
 
-from utils import GradCAM
+from plots.utils import GradCAM
 
 
 # Convolution module
@@ -162,7 +162,7 @@ class Conformer(nn.Sequential):
             ClassificationHead(emb_size, n_classes)
         )
 
-
+# data (288, 1, 22, 1000)
 data = np.load('./grad_cam/train_data.npy')
 print(data.shape)
 
@@ -180,7 +180,7 @@ device = torch.device("cpu")
 model = Conformer().to(device)
 
 model.load_state_dict(torch.load(f'./model/sub{nSub}.pth', map_location=device, weights_only=True))
-target_layers = [model[1]]  # set the target layer 
+target_layers = [model[1]]  # TransformerEncoder
 cam = GradCAM(model=model, target_layers=target_layers, use_cuda=False, reshape_transform=reshape_transform)
 
 
