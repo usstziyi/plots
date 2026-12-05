@@ -14,37 +14,41 @@ class ActivationsAndGradients:
         self.gradients = []      # 每个 target layer 一项，CPU tensor (b, C, h, w)；本例 (1, 40, 1, 61)
         self.activations = []    # 与 gradients 同序、同形状
         self.reshape_transform = reshape_transform
-        self.handles = []
-        for target_layer in target_layers:
-            self.handles.append(
-                target_layer.register_forward_hook(
-                    self.save_activation))
-            # Backward compatibility with older pytorch versions:
+        self.handles = [] # 用于注册 hook 的句柄
+        for target_layer in target_layers: # 本例 [TransformerEncoder(depth, emb_size),)]
+            # 前向 hook，在本层forward 执行完之后 被调用
+            self.handles.append(target_layer.register_forward_hook(self.save_activation))
+
             if hasattr(target_layer, 'register_full_backward_hook'):
-                self.handles.append(
-                    target_layer.register_full_backward_hook(
-                        self.save_gradient))
+                # 反向 hook（新版推荐），在某层 输入的梯度算完时 触发
+                # register_full_backward_hook 的触发时机是 在loss.backward() 执行过程中 ，
+                # 具体是在自动求导传播到"该模块的输入"那一刻（此时输出梯度早已拿到）。
+                # 从代码层面看，它由 cam.py#L177 的loss.backward(retain_graph=True) 这一行触发，但 并不是显式调用 。
+                self.handles.append(target_layer.register_full_backward_hook(self.save_gradient))
             else:
-                self.handles.append(
-                    target_layer.register_backward_hook(
-                        self.save_gradient))
+                # 旧的 遗留（legacy）反向 hook，在某层 输入的梯度算完时 触发
+                self.handles.append(target_layer.register_backward_hook(self.save_gradient))
 
     def save_activation(self, module, input, output):
-        # output: 该层前向输出，本例 TransformerEncoder 为 (b, 61, 40) 即 (b, h*w, e)
+        # - module ：注册 hook 的那个模块对象本身（这里是TransformerEncoder）
+        # - input ：传给该层的入参元组
+        # - output ：该层的返回值 → 本例(b, 61, 40) 即 (b, h*w, e)
+        # - 返回值：如果 hook 返回非 None，会替换该层的输出；这里save_activation 没有 return，所以只“读取”不修改
         activation = output
         if self.reshape_transform is not None:
             # rearrange 后 -> (b, 40, 1, 61) 即 (b, C, h, w)
             activation = self.reshape_transform(activation)
-        self.activations.append(activation.cpu().detach())  # 逐层 append，保持前向顺序
+        self.activations.append(activation.cpu().detach())  # list of tensors (b, 40, 1, 61)
 
     def save_gradient(self, module, grad_input, grad_output):
-        # Gradients are computed in reverse order
-        # grad_output[0]: 与 forward output 同形状，本例 (b, 61, 40)
+        # - module ：注册 hook 的那个模块对象本身（这里是TransformerEncoder）
+        # - grad_input ：与 forward output 同形状，本例 (b, 61, 40)
+        # - grad_output ：与 forward output 同形状，本例 (b, 61, 40)
         grad = grad_output[0]
         if self.reshape_transform is not None:
             grad = self.reshape_transform(grad)     # -> (b, 40, 1, 61)
         # 前插：反向先算后层，前插后顺序与 activations 对齐
-        self.gradients = [grad.cpu().detach()] + self.gradients
+        self.gradients = [grad.cpu().detach()] + self.gradients  # list of tensors (b, 40, 1, 61)
 
     def __call__(self, x):
         # x: 模型输入，本例 (1, 1, 22, 1000)
@@ -97,6 +101,7 @@ class GradCAM:
         weighted_activations = weights * activations   # (b,40,1,61)  按通道加权
         cam = weighted_activations.sum(axis=1)         # (b,1,61)     把 40 个通道加起来
 
+        # (b, 1, 61)
         return cam
 
     @staticmethod
@@ -117,26 +122,38 @@ class GradCAM:
                 -> scaled (1, 22, 1000)
                 -> append 后 [(1, 1, 22, 1000)]
         """
+        # list of tensors (b, 40, 1, 61)
         activations_list = [a.cpu().data.numpy() for a in self.activations_and_grads.activations]
+        # list of tensors (b, 40, 1, 61)
         grads_list = [g.cpu().data.numpy() for g in self.activations_and_grads.gradients]
+        # (22, 1000)
         target_size = self.get_target_width_height(input_tensor)
 
         cam_per_target_layer = []
         # Loop over the saliency image from every layer
 
         for layer_activations, layer_grads in zip(activations_list, grads_list):
+            # (b, 40, 1, 61)
+            # (b, 40, 1, 61)
+            # cam (b, 1, 61)
             cam = self.get_cam_image(layer_activations, layer_grads)
             cam[cam < 0] = 0  # works like mute the min-max scale in the function of scale_cam_image
-            scaled = self.scale_cam_image(cam, target_size)  # (b, H, W)，已 resize 回输入分辨率；本例 (1, 22, 1000)
-            cam_per_target_layer.append(scaled[:, None, :])  # list of (b, 1, H, W)；本例 [(1, 1, 22, 1000)]
+            # (b, 1, 61)->(b,22,1000)
+            scaled = self.scale_cam_image(cam, target_size)
+            # list of (b, 1, H, W)；本例 [(1, 1, 22, 1000)]
+            cam_per_target_layer.append(scaled[:, None, :])
 
         return cam_per_target_layer
 
     def aggregate_multi_layers(self, cam_per_target_layer):
-        # list of (b, 1, H, W) -> (b, L, H, W)，L 为 target layer 数量；本例 L=1，即 [(1,1,22,1000)] -> (1,1,22,1000)
+        # list of (b, 1, 22, 1000) -> (b, L=1, 22, 1000)，L 为 target layer 数量；本例 L=1，即 [(1,1,22,1000)] -> (1,1,22,1000)
         cam_per_target_layer = np.concatenate(cam_per_target_layer, axis=1)
+        # 逐元素 ReLU ：负数清零，正数保留
         cam_per_target_layer = np.maximum(cam_per_target_layer, 0)
-        result = np.mean(cam_per_target_layer, axis=1)  # (b, H, W)；本例 (1, 22, 1000)
+        # （b,1,22,1000）->（b,22,1000）
+        result = np.mean(cam_per_target_layer, axis=1)  # (b, 22, 1000)；本例 (1, 22, 1000)
+        # 只归一化，不 resize
+        # result (b, 22, 1000)
         return self.scale_cam_image(result)
 
     @staticmethod
@@ -185,7 +202,9 @@ class GradCAM:
         # This gives you more flexibility in case you just want to
         # use all conv layers for example, all Batchnorm layers,
         # or something else.
+        # (b, 1, 22, 1000)
         cam_per_layer = self.compute_cam_per_layer(input_tensor)
+        # (b, 22, 1000)
         return self.aggregate_multi_layers(cam_per_layer)
 
     def __del__(self):

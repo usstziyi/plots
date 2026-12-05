@@ -21,7 +21,7 @@ from einops import rearrange
 from einops.layers.torch import Rearrange, Reduce
 from torch import Tensor
 
-from plots.utils import GradCAM
+from plots.cam import GradCAM
 
 
 # Convolution module
@@ -158,7 +158,7 @@ class Conformer(nn.Sequential):
     def __init__(self, emb_size=40, depth=6, n_classes=4, **kwargs):
         super().__init__(
             PatchEmbedding(emb_size),
-            TransformerEncoder(depth, emb_size),
+            TransformerEncoder(depth, emb_size), # 输出 (b, 61, 40)
             ClassificationHead(emb_size, n_classes)
         )
 
@@ -180,7 +180,8 @@ device = torch.device("cpu")
 model = Conformer().to(device)
 
 model.load_state_dict(torch.load(f'./model/sub{nSub}.pth', map_location=device, weights_only=True))
-target_layers = [model[1]]  # TransformerEncoder
+target_layers = [model[1]]  # TransformerEncoder 层，输出 (b, 61, 40)
+# reshape_transform  b 61 40 -> b 40 1 61
 cam = GradCAM(model=model, target_layers=target_layers, use_cuda=False, reshape_transform=reshape_transform)
 
 
@@ -199,36 +200,41 @@ info = mne.pick_info(info_full, sel=index)
 all_cam = []
 
 for i in range(288):
-    # data的形状是(288, 1, 22, 1000) = (trials, channels, electrodes, samples)
+    # data的形状是(288, 1, 22, 1000)
+    # test(1,1,22,1000)
     test = torch.as_tensor(data[i:i+1], dtype=torch.float32).requires_grad_(True)
-
+    # grayscale_cam(1,22,1000)
     grayscale_cam = cam(input_tensor=test)
+    # grayscale_cam(22,1000)
     grayscale_cam = grayscale_cam[0, :]
-    all_cam.append(grayscale_cam) # 288个(22,1000)
+    # list of (22,1000)
+    # 288个(22,1000)
+    all_cam.append(grayscale_cam)
 
 
 # the mean of all data
 # data:(288, 1, 22, 1000)
 # test_all_data:(22,1000)
-# mean_all_test:(22,)
 test_all_data = np.squeeze(np.mean(data, axis=0))
+# mean_all_test:(22,)
 mean_all_test = np.mean(test_all_data, axis=1)
 
-# the mean of all cam
-test_all_cam = np.mean(all_cam, axis=0) # (22,1000)
+# all_cam:list of (22,1000)
+# test_all_cam:(22,1000)
+test_all_cam = np.mean(all_cam, axis=0)
 
-# apply cam on the input data
+# apply cam on the input data，hybrid （混合、融合）的缩写
+# # hyb_all[ch, t] = 原始信号[ch, t] × CAM权重[ch, t]
 # test_all_data:(22,1000)
 # test_all_cam:(22,1000)
 # hyb_all:(22,1000)
-
-# hyb_all[ch, t] = 信号[ch, t] × CAM权重[ch, t]
 hyb_all = test_all_data * test_all_cam
 # mean_hyb_all:(22,)
 mean_hyb_all = np.mean(hyb_all, axis=1)
 
 fig, (ax1, ax2) = plt.subplots(nrows=2)
 
+# res插值网格分辨率（默认 64）。数值越大，头皮空白区域插值出的像素越密、边缘越平滑，但计算和内存开销也越大
 mne.viz.plot_topomap(mean_all_test, info, show=False, axes=ax1, res=1200)
 mne.viz.plot_topomap(mean_hyb_all, info, show=False, axes=ax2, res=1200)
 
