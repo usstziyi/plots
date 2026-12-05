@@ -224,7 +224,8 @@ mean_all_test = np.mean(test_all_data, axis=1)
 test_all_cam = np.mean(all_cam, axis=0)
 
 # apply cam on the input data，hybrid （混合、融合）的缩写
-# # hyb_all[ch, t] = 原始信号[ch, t] × CAM权重[ch, t]
+# hyb_all[ch, t] = 原始信号[ch, t] × CAM权重[ch, t]
+# 做时间维度的加权
 # test_all_data:(22,1000)
 # test_all_cam:(22,1000)
 # hyb_all:(22,1000)
